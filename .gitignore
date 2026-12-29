@@ -1,0 +1,6 @@
+KrakenAudioDaemon.exe
+*.exe
+*.pdb
+*.log
+config.ini
+*.bak
