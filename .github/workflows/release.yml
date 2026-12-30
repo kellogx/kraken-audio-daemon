@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build KrakenAudioDaemon.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\build.ps1
+          if (-not (Test-Path '.\KrakenAudioDaemon.exe')) {
+              throw 'KrakenAudioDaemon.exe was not produced.'
+          }
+
+      - name: Package release archive and checksums
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $zipName = "KrakenAudioDaemon-$tag-win64.zip"
+          $distDir = Join-Path $PWD 'dist'
+          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+          Copy-Item '.\KrakenAudioDaemon.exe' -Destination $distDir
+          Compress-Archive -Path '.\KrakenAudioDaemon.exe', '.\README.md', '.\LICENSE' -DestinationPath (Join-Path $distDir $zipName) -Force
+
+          $hashLines = Get-ChildItem -Path $distDir -File | Sort-Object Name | ForEach-Object {
+              $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$h  $($_.Name)"
+          }
+          $sumsPath = Join-Path $distDir 'SHA256SUMS.txt'
+          Set-Content -Path $sumsPath -Value $hashLines -Encoding ASCII
+
+          Write-Host "Prepared artifacts:"
+          Get-ChildItem -Path $distDir | Format-Table Name, Length
+          Write-Host ""
+          Get-Content $sumsPath
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kraken-audio-daemon-dist
+          path: dist/*
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ## Kraken Audio Daemon $tag
+
+          A lightweight, zero-dependency Windows tray tool for the **Razer Kraken V3 Pro** wireless dongle that automatically switches your playback and recording audio devices and shows battery status without Razer Synapse.
+
+          ### Highlights
+          - **Zero-config first run** — auto-detects your current speakers on any Windows language.
+          - **Tray device picker** — choose fallback speakers and microphone right from the tray menu.
+          - **Battery monitoring** — color-coded headset icon (green / amber / red) plus optional low-battery notification.
+          - **Start with Windows** — one-click toggle using your user Run key (no admin required).
+          - **Built transparently from source** — compiled directly from the single C# file via GitHub Actions with stock Windows `.NET Framework 4.x`.
+
+          ### Downloads
+          - `KrakenAudioDaemon.exe` — standalone portable executable (~42 KB).
+          - `KrakenAudioDaemon-$tag-win64.zip` — executable plus `README.md` and `LICENSE`.
+          - `SHA256SUMS.txt` — SHA-256 checksums for verification.
+          "@
+
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $assets = Get-ChildItem -Path 'dist' -File | Select-Object -ExpandProperty FullName
+          gh release create $tag $assets --title "Kraken Audio Daemon $tag" --notes-file $notesFile --verify-tag

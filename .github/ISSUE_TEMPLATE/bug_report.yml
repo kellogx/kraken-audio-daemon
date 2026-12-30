@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a problem or unexpected behavior with Kraken Audio Daemon
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe the issue and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: Kraken Audio Daemon version
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows version and language
+      placeholder: "e.g., Windows 11 24H2 (English / German / Turkish)"
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Audio devices (--list-devices output)
+      description: Run `.\KrakenAudioDaemon.exe --list-devices` in a terminal and paste the output here.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant daemon.log snippet
+      description: Right-click the tray icon -> Advanced -> Open Log, and paste the relevant lines.
+      render: text
+    validations:
+      required: false

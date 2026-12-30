@@ -3,22 +3,57 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Kraken Audio Daemon")]
+[assembly: AssemblyProduct("Kraken Audio Daemon")]
+[assembly: AssemblyDescription("Lightweight Windows tray tool for Razer Kraken V3 Pro automatic audio switching and battery status")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
 namespace KrakenAudioDaemon
 {
     static class Program
     {
+        internal const string AppVersion = "1.0.0";
+        internal const string RepoUrl = "https://github.com/kellogx/kraken-audio-daemon";
+        internal const string SponsorUrl = "https://github.com/sponsors/kellogx";
+
         private const string MutexName = "Local\\KrakenV3ProAudioDaemon_v1";
         private const string LogFileName = "daemon.log";
         internal const string ConfigFileName = "config.ini";
 
         private static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory;
-        internal static readonly string LogPath = Path.Combine(AppDir, LogFileName);
-        internal static readonly string ConfigPath = Path.Combine(AppDir, ConfigFileName);
+        internal static readonly string DataDir = ResolveDataDir();
+        internal static readonly string LogPath = Path.Combine(DataDir, LogFileName);
+        internal static readonly string ConfigPath = Path.Combine(DataDir, ConfigFileName);
+
+        private static string ResolveDataDir()
+        {
+            try
+            {
+                string probe = Path.Combine(AppDir, ".write-test-" + Guid.NewGuid().ToString("N"));
+                using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
+                return AppDir;
+            }
+            catch
+            {
+                string fallback = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "KrakenAudioDaemon");
+                try
+                {
+                    if (!Directory.Exists(fallback))
+                        Directory.CreateDirectory(fallback);
+                }
+                catch { }
+                return fallback;
+            }
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -99,8 +134,14 @@ namespace KrakenAudioDaemon
         {
             private readonly NotifyIcon _tray;
             private readonly ToolStripMenuItem _statusItem;
+            private readonly ToolStripMenuItem _switchFallbackItem;
+            private readonly ToolStripMenuItem _fallbackSpeakersMenu;
+            private readonly ToolStripMenuItem _fallbackMicMenu;
             private readonly ToolStripMenuItem _pauseItem;
-            private readonly Icon _iconOn;
+            private readonly ToolStripMenuItem _startWithWindowsItem;
+            private readonly Icon _iconGreen;
+            private readonly Icon _iconAmber;
+            private readonly Icon _iconRed;
             private readonly Icon _iconOff;
             private readonly ManualResetEvent _stopEvent = new ManualResetEvent(false);
             private readonly Thread _worker;
@@ -110,15 +151,28 @@ namespace KrakenAudioDaemon
             private volatile bool _paused = false;
             private bool? _lastOnline = null;
             private int _consecutiveMisses = 0;
+            private bool _lowBatteryNotified = false;
 
             public TrayApp()
             {
-                _config = DaemonConfig.Load(ConfigPath);
+                bool createdNewConfig;
+                _config = DaemonConfig.LoadOrAutoCreate(ConfigPath, out createdNewConfig);
 
-                _iconOn = CreateDotIcon(Color.FromArgb(68, 214, 44));    // Razer green
-                _iconOff = CreateDotIcon(Color.FromArgb(128, 128, 128)); // Neutral grey
+                _iconGreen = CreateHeadsetIcon(Color.FromArgb(68, 214, 44));   // Healthy (>30%)
+                _iconAmber = CreateHeadsetIcon(Color.FromArgb(245, 166, 35));  // Medium (16-30%)
+                _iconRed = CreateHeadsetIcon(Color.FromArgb(232, 65, 65));     // Low (<=15%)
+                _iconOff = CreateHeadsetIcon(Color.FromArgb(130, 130, 130));   // Offline / No dongle
 
                 _statusItem = new ToolStripMenuItem("Kraken V3 Pro: Checking...") { Enabled = false };
+                _switchFallbackItem = new ToolStripMenuItem(FormatFallbackSwitchLabel(_config.FallbackPlaybackMatch), null,
+                    (s, e) => SwitchAudio(false, "manual", true, true));
+
+                _fallbackSpeakersMenu = new ToolStripMenuItem("Fallback Speakers");
+                _fallbackSpeakersMenu.DropDownOpening += (s, e) => PopulateFallbackSpeakersMenu();
+
+                _fallbackMicMenu = new ToolStripMenuItem("Fallback Microphone");
+                _fallbackMicMenu.DropDownOpening += (s, e) => PopulateFallbackMicMenu();
+
                 _pauseItem = new ToolStripMenuItem("Pause Auto-Switch") { CheckOnClick = true };
                 _pauseItem.CheckedChanged += (s, e) =>
                 {
@@ -126,19 +180,35 @@ namespace KrakenAudioDaemon
                     Log(_paused ? "Auto-switch paused by user" : "Auto-switch resumed by user");
                 };
 
+                _startWithWindowsItem = new ToolStripMenuItem("Start with Windows");
+                _startWithWindowsItem.Click += (s, e) => ToggleStartWithWindows();
+
+                var advancedMenu = new ToolStripMenuItem("Advanced");
+                advancedMenu.DropDownItems.Add("Edit Config", null, (s, e) => OpenConfigFile());
+                advancedMenu.DropDownItems.Add("Reload Config", null, (s, e) => ReloadConfig());
+                advancedMenu.DropDownItems.Add("Open Log", null, (s, e) => OpenLogFile());
+                advancedMenu.DropDownItems.Add("Open App Folder", null, (s, e) => OpenFolder(DataDir));
+
                 var menu = new ContextMenuStrip();
+                menu.Opening += (s, e) =>
+                {
+                    _startWithWindowsItem.Checked = StartupManager.IsEnabled();
+                    _switchFallbackItem.Text = FormatFallbackSwitchLabel(_config.FallbackPlaybackMatch);
+                };
                 menu.Items.Add(_statusItem);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("Switch to Kraken now", null, (s, e) => SwitchAudio(true, "manual", true, true));
-                menu.Items.Add("Switch to Speakers now", null, (s, e) => SwitchAudio(false, "manual", true, true));
+                menu.Items.Add(_switchFallbackItem);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(_fallbackSpeakersMenu);
+                menu.Items.Add(_fallbackMicMenu);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add(_pauseItem);
-                menu.Items.Add("Edit Config", null, (s, e) => OpenConfigFile());
-                menu.Items.Add("Reload Config", null, (s, e) => ReloadConfig());
-                menu.Items.Add("Open Log", null, (s, e) =>
-                {
-                    try { Process.Start("notepad.exe", LogPath); } catch { }
-                });
+                menu.Items.Add(_startWithWindowsItem);
+                menu.Items.Add(advancedMenu);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("GitHub (v" + AppVersion + ")", null, (s, e) => OpenUrl(RepoUrl));
+                menu.Items.Add("Sponsor on GitHub", null, (s, e) => OpenUrl(SponsorUrl));
                 menu.Items.Add("Exit", null, (s, e) => ExitApp());
 
                 _tray = new NotifyIcon
@@ -152,17 +222,173 @@ namespace KrakenAudioDaemon
                 SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
                 Log(string.Format(
-                    "Daemon started (config={0}, pb={1}, cap={2}, fallbackPb={3}, fallbackCap={4}, poll={5}ms, misses={6})",
-                    File.Exists(ConfigPath) ? "config.ini" : "defaults",
+                    "Daemon v{0} started (dataDir={1}, config={2}, pb={3}, cap={4}, fallbackPb={5}, fallbackCap={6}, poll={7}ms, misses={8}, lowBat={9}%)",
+                    AppVersion,
+                    DataDir,
+                    createdNewConfig ? "auto-created" : (File.Exists(ConfigPath) ? "config.ini" : "defaults"),
                     _config.HeadsetPlaybackMatch,
                     _config.HeadsetCaptureMatch,
                     _config.FallbackPlaybackMatch,
                     string.IsNullOrEmpty(_config.FallbackCaptureMatch) ? "(disabled)" : _config.FallbackCaptureMatch,
                     _config.PollIntervalMs,
-                    _config.MissesBeforeOff));
+                    _config.MissesBeforeOff,
+                    _config.LowBatteryPercent));
+
+                if (createdNewConfig)
+                {
+                    string fb = string.IsNullOrWhiteSpace(_config.FallbackPlaybackMatch)
+                        ? "none detected"
+                        : _config.FallbackPlaybackMatch;
+                    ShowBalloon("Kraken Audio Daemon",
+                        "Running in the system tray. Fallback: " + fb + ". Right-click the icon to customize.",
+                        ToolTipIcon.Info);
+                }
 
                 _worker = new Thread(PollLoop) { IsBackground = true };
                 _worker.Start();
+            }
+
+            private static string FormatFallbackSwitchLabel(string name)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                    return "Switch to Fallback now";
+                string label = name.Length > 34 ? name.Substring(0, 31) + "..." : name;
+                return "Switch to " + label + " now";
+            }
+
+            private static void ClearAndDisposeMenuItems(ToolStripDropDownItem parent)
+            {
+                for (int i = parent.DropDownItems.Count - 1; i >= 0; i--)
+                {
+                    ToolStripItem item = parent.DropDownItems[i];
+                    parent.DropDownItems.RemoveAt(i);
+                    item.Dispose();
+                }
+            }
+
+            private void PopulateFallbackSpeakersMenu()
+            {
+                ClearAndDisposeMenuItems(_fallbackSpeakersMenu);
+                DaemonConfig cfg = _config;
+
+                List<AudioEndpointInfo> endpoints = AudioSwitcher.ListActiveEndpointInfos(0);
+                int added = 0;
+                foreach (AudioEndpointInfo ep in endpoints)
+                {
+                    if (MatchesEndpoint(ep.Name, cfg.HeadsetPlaybackMatch))
+                        continue;
+
+                    string chosenName = ep.Name;
+                    bool isSelected = MatchesEndpoint(chosenName, cfg.FallbackPlaybackMatch) &&
+                                      !MatchesEndpoint(chosenName, cfg.FallbackPlaybackExclude);
+                    var item = new ToolStripMenuItem(chosenName) { Checked = isSelected };
+                    item.Click += (s, e) => SelectFallbackSpeaker(chosenName);
+                    _fallbackSpeakersMenu.DropDownItems.Add(item);
+                    added++;
+                }
+
+                if (added == 0)
+                {
+                    _fallbackSpeakersMenu.DropDownItems.Add(
+                        new ToolStripMenuItem("(No other playback devices found)") { Enabled = false });
+                }
+            }
+
+            private void SelectFallbackSpeaker(string deviceName)
+            {
+                try
+                {
+                    DaemonConfig next = _config.Clone();
+                    next.FallbackPlaybackMatch = deviceName;
+                    next.FallbackPlaybackExclude = "";
+                    next.Save(ConfigPath);
+                    _config = next;
+                    _switchFallbackItem.Text = FormatFallbackSwitchLabel(deviceName);
+                    Log("Fallback playback set via tray: [" + deviceName + "]");
+
+                    bool isCurrentlyOff;
+                    lock (_stateLock) { isCurrentlyOff = (_lastOnline == false); }
+                    if (isCurrentlyOff && !_paused)
+                        SwitchAudio(false, "fallback-changed", true, false);
+                }
+                catch (Exception ex)
+                {
+                    Log("SelectFallbackSpeaker error: " + ex.Message);
+                }
+            }
+
+            private void PopulateFallbackMicMenu()
+            {
+                ClearAndDisposeMenuItems(_fallbackMicMenu);
+                DaemonConfig cfg = _config;
+
+                var noneItem = new ToolStripMenuItem("Don't switch microphone")
+                {
+                    Checked = string.IsNullOrWhiteSpace(cfg.FallbackCaptureMatch)
+                };
+                noneItem.Click += (s, e) => SelectFallbackMic("");
+                _fallbackMicMenu.DropDownItems.Add(noneItem);
+                _fallbackMicMenu.DropDownItems.Add(new ToolStripSeparator());
+
+                List<AudioEndpointInfo> endpoints = AudioSwitcher.ListActiveEndpointInfos(1);
+                int added = 0;
+                foreach (AudioEndpointInfo ep in endpoints)
+                {
+                    if (MatchesEndpoint(ep.Name, cfg.HeadsetCaptureMatch))
+                        continue;
+
+                    string chosenName = ep.Name;
+                    bool isSelected = MatchesEndpoint(chosenName, cfg.FallbackCaptureMatch);
+                    var item = new ToolStripMenuItem(chosenName) { Checked = isSelected };
+                    item.Click += (s, e) => SelectFallbackMic(chosenName);
+                    _fallbackMicMenu.DropDownItems.Add(item);
+                    added++;
+                }
+
+                if (added == 0)
+                {
+                    _fallbackMicMenu.DropDownItems.Add(
+                        new ToolStripMenuItem("(No other recording devices found)") { Enabled = false });
+                }
+            }
+
+            private void SelectFallbackMic(string deviceName)
+            {
+                try
+                {
+                    DaemonConfig next = _config.Clone();
+                    next.FallbackCaptureMatch = deviceName ?? "";
+                    next.Save(ConfigPath);
+                    _config = next;
+                    Log(string.IsNullOrEmpty(next.FallbackCaptureMatch)
+                        ? "Fallback recording disabled via tray"
+                        : "Fallback recording set via tray: [" + next.FallbackCaptureMatch + "]");
+
+                    bool isCurrentlyOff;
+                    lock (_stateLock) { isCurrentlyOff = (_lastOnline == false); }
+                    if (isCurrentlyOff && !_paused && !string.IsNullOrEmpty(next.FallbackCaptureMatch))
+                        SwitchAudio(false, "fallback-changed", false, true);
+                }
+                catch (Exception ex)
+                {
+                    Log("SelectFallbackMic error: " + ex.Message);
+                }
+            }
+
+            private void ToggleStartWithWindows()
+            {
+                try
+                {
+                    bool enable = !StartupManager.IsEnabled();
+                    StartupManager.SetEnabled(enable);
+                    _startWithWindowsItem.Checked = StartupManager.IsEnabled();
+                    Log(enable ? "Enabled Start with Windows" : "Disabled Start with Windows");
+                }
+                catch (Exception ex)
+                {
+                    Log("ToggleStartWithWindows error: " + ex.Message);
+                    ShowBalloon("Kraken Audio Daemon", "Could not update startup setting: " + ex.Message, ToolTipIcon.Error);
+                }
             }
 
             private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -183,7 +409,7 @@ namespace KrakenAudioDaemon
                 try
                 {
                     if (!File.Exists(ConfigPath))
-                        DaemonConfig.WriteDefaultTemplate(ConfigPath);
+                        _config.Save(ConfigPath);
                     Process.Start("notepad.exe", ConfigPath);
                 }
                 catch (Exception ex)
@@ -192,19 +418,59 @@ namespace KrakenAudioDaemon
                 }
             }
 
+            private void OpenLogFile()
+            {
+                try
+                {
+                    if (!File.Exists(LogPath))
+                        File.WriteAllText(LogPath, "");
+                    Process.Start("notepad.exe", LogPath);
+                }
+                catch (Exception ex)
+                {
+                    Log("OpenLog error: " + ex.Message);
+                }
+            }
+
+            private static void OpenFolder(string path)
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path.TrimEnd('\\') + "\"") { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    Log("OpenFolder error: " + ex.Message);
+                }
+            }
+
+            private static void OpenUrl(string url)
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    Log("OpenUrl error: " + ex.Message);
+                }
+            }
+
             private void ReloadConfig()
             {
                 try
                 {
                     _config = DaemonConfig.Load(ConfigPath);
+                    _switchFallbackItem.Text = FormatFallbackSwitchLabel(_config.FallbackPlaybackMatch);
                     Log(string.Format(
-                        "Config reloaded (pb={0}, cap={1}, fallbackPb={2}, fallbackCap={3}, poll={4}ms, misses={5})",
+                        "Config reloaded (pb={0}, cap={1}, fallbackPb={2}, fallbackCap={3}, poll={4}ms, misses={5}, lowBat={6}%)",
                         _config.HeadsetPlaybackMatch,
                         _config.HeadsetCaptureMatch,
                         _config.FallbackPlaybackMatch,
                         string.IsNullOrEmpty(_config.FallbackCaptureMatch) ? "(disabled)" : _config.FallbackCaptureMatch,
                         _config.PollIntervalMs,
-                        _config.MissesBeforeOff));
+                        _config.MissesBeforeOff,
+                        _config.LowBatteryPercent));
                 }
                 catch (Exception ex)
                 {
@@ -217,6 +483,13 @@ namespace KrakenAudioDaemon
                 return !string.IsNullOrWhiteSpace(currentName) &&
                        !string.IsNullOrWhiteSpace(matchSubstring) &&
                        currentName.IndexOf(matchSubstring, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            private Icon PickOnlineIcon(int battery)
+            {
+                if (battery > 0 && battery <= 15) return _iconRed;
+                if (battery > 0 && battery <= 30) return _iconAmber;
+                return _iconGreen;
             }
 
             private void PollLoop()
@@ -233,6 +506,7 @@ namespace KrakenAudioDaemon
                         {
                             bool shouldSwitch = false;
                             bool wasNull = false;
+                            bool notifyLowBattery = false;
 
                             lock (_stateLock)
                             {
@@ -243,10 +517,22 @@ namespace KrakenAudioDaemon
                                     _lastOnline = true;
                                     shouldSwitch = true;
                                 }
+
+                                if (st.Charging || st.Battery >= cfg.LowBatteryPercent + 5)
+                                {
+                                    _lowBatteryNotified = false;
+                                }
+                                else if (cfg.LowBatteryPercent > 0 && !st.Charging &&
+                                         st.Battery > 0 && st.Battery <= cfg.LowBatteryPercent &&
+                                         !_lowBatteryNotified)
+                                {
+                                    _lowBatteryNotified = true;
+                                    notifyLowBattery = true;
+                                }
                             }
 
                             string text = string.Format("Kraken V3 Pro: ON ({0}%{1})", st.Battery, st.Charging ? ", chg" : "");
-                            UpdateTray(true, text);
+                            UpdateTray(PickOnlineIcon(st.Battery), text);
 
                             if (shouldSwitch)
                             {
@@ -254,6 +540,14 @@ namespace KrakenAudioDaemon
                                     port, st.Battery, st.Signal, st.Charging));
                                 if (!_paused)
                                     SwitchAudio(true, wasNull ? "startup-on" : "headset-on", true, true);
+                            }
+
+                            if (notifyLowBattery)
+                            {
+                                Log(string.Format("Low battery alert triggered ({0}%)", st.Battery));
+                                ShowBalloon("Kraken V3 Pro \u2014 Low Battery",
+                                    string.Format("Battery is at {0}%. Plug in to charge.", st.Battery),
+                                    ToolTipIcon.Warning);
                             }
                         }
                         else
@@ -283,7 +577,7 @@ namespace KrakenAudioDaemon
 
                             if (startupReached)
                             {
-                                UpdateTray(false, offText);
+                                UpdateTray(_iconOff, offText);
                                 bool pbOnHeadset = MatchesEndpoint(AudioSwitcher.GetDefaultFriendlyName(0), cfg.HeadsetPlaybackMatch);
                                 bool capOnHeadset = MatchesEndpoint(AudioSwitcher.GetDefaultFriendlyName(1), cfg.HeadsetCaptureMatch);
 
@@ -299,14 +593,14 @@ namespace KrakenAudioDaemon
                             }
                             else if (runtimeOffReached)
                             {
-                                UpdateTray(false, offText);
+                                UpdateTray(_iconOff, offText);
                                 Log("State -> OFF (missed " + misses + " polls)");
                                 if (!_paused)
                                     SwitchAudio(false, "headset-off", true, true);
                             }
                             else if (_lastOnline == false)
                             {
-                                UpdateTray(false, offText);
+                                UpdateTray(_iconOff, offText);
                             }
                         }
                     }
@@ -320,27 +614,44 @@ namespace KrakenAudioDaemon
                 }
             }
 
-            private void UpdateTray(bool online, string text)
+            private void UpdateTray(Icon icon, string text)
             {
                 try
                 {
                     if (_tray.ContextMenuStrip != null && _tray.ContextMenuStrip.InvokeRequired)
                     {
-                        _tray.ContextMenuStrip.BeginInvoke(new Action(() => ApplyTray(online, text)));
+                        _tray.ContextMenuStrip.BeginInvoke(new Action(() => ApplyTray(icon, text)));
                     }
                     else
                     {
-                        ApplyTray(online, text);
+                        ApplyTray(icon, text);
                     }
                 }
                 catch { }
             }
 
-            private void ApplyTray(bool online, string text)
+            private void ApplyTray(Icon icon, string text)
             {
-                _tray.Icon = online ? _iconOn : _iconOff;
+                _tray.Icon = icon;
                 _tray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
                 _statusItem.Text = text;
+            }
+
+            private void ShowBalloon(string title, string message, ToolTipIcon icon)
+            {
+                try
+                {
+                    if (_tray.ContextMenuStrip != null && _tray.ContextMenuStrip.InvokeRequired)
+                    {
+                        _tray.ContextMenuStrip.BeginInvoke(new Action(() =>
+                            _tray.ShowBalloonTip(5000, title, message, icon)));
+                    }
+                    else
+                    {
+                        _tray.ShowBalloonTip(5000, title, message, icon);
+                    }
+                }
+                catch { }
             }
 
             private void SwitchAudio(bool toHeadset, string reason, bool switchPlayback, bool switchCapture)
@@ -393,7 +704,9 @@ namespace KrakenAudioDaemon
                 _stopEvent.Set();
                 _tray.Visible = false;
                 _tray.Dispose();
-                _iconOn.Dispose();
+                _iconGreen.Dispose();
+                _iconAmber.Dispose();
+                _iconRed.Dispose();
                 _iconOff.Dispose();
                 Application.Exit();
             }
@@ -401,17 +714,35 @@ namespace KrakenAudioDaemon
             [DllImport("user32.dll", SetLastError = true)]
             private static extern bool DestroyIcon(IntPtr hIcon);
 
-            private static Icon CreateDotIcon(Color color)
+            private static Icon CreateHeadsetIcon(Color accent)
             {
-                using (var bmp = new Bitmap(16, 16))
+                const int size = 32;
+                using (var bmp = new Bitmap(size, size))
                 using (var g = Graphics.FromImage(bmp))
+                using (var bgBrush = new SolidBrush(Color.FromArgb(255, 22, 24, 28)))
+                using (var ringPen = new Pen(Color.FromArgb(255, 48, 52, 60), 1.5f))
+                using (var arcPen = new Pen(accent, 3.0f))
+                using (var cupBrush = new SolidBrush(accent))
                 {
                     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
                     g.Clear(Color.Transparent);
-                    using (var border = new SolidBrush(Color.FromArgb(30, 30, 30)))
-                        g.FillEllipse(border, 1, 1, 14, 14);
-                    using (var fill = new SolidBrush(color))
-                        g.FillEllipse(fill, 3, 3, 10, 10);
+
+                    arcPen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    arcPen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+
+                    g.FillEllipse(bgBrush, 1f, 1f, 30f, 30f);
+                    g.DrawEllipse(ringPen, 1.5f, 1.5f, 29f, 29f);
+                    g.DrawArc(arcPen, 7.5f, 7.0f, 17.0f, 16.5f, 180f, 180f);
+
+                    g.FillRectangle(cupBrush, 6.0f, 15.0f, 5.0f, 9.0f);
+                    g.FillEllipse(cupBrush, 6.0f, 13.5f, 5.0f, 3.2f);
+                    g.FillEllipse(cupBrush, 6.0f, 22.3f, 5.0f, 3.2f);
+
+                    g.FillRectangle(cupBrush, 21.0f, 15.0f, 5.0f, 9.0f);
+                    g.FillEllipse(cupBrush, 21.0f, 13.5f, 5.0f, 3.2f);
+                    g.FillEllipse(cupBrush, 21.0f, 22.3f, 5.0f, 3.2f);
+
                     IntPtr hIcon = bmp.GetHicon();
                     try
                     {
@@ -426,6 +757,48 @@ namespace KrakenAudioDaemon
         }
     }
 
+    internal static class StartupManager
+    {
+        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "KrakenAudioDaemon";
+
+        public static bool IsEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
+                {
+                    if (key == null) return false;
+                    string val = key.GetValue(RunValueName) as string;
+                    return !string.IsNullOrWhiteSpace(val);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void SetEnabled(bool enable)
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true) ??
+                                     Registry.CurrentUser.CreateSubKey(RunKeyPath))
+            {
+                if (key == null)
+                    throw new InvalidOperationException("Unable to open HKCU Run registry key.");
+
+                if (enable)
+                {
+                    key.SetValue(RunValueName, "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
+                }
+                else
+                {
+                    key.DeleteValue(RunValueName, false);
+                }
+            }
+        }
+    }
+
     internal class DaemonConfig
     {
         public string HeadsetPlaybackMatch = "Razer Kraken V3 Pro";
@@ -435,6 +808,95 @@ namespace KrakenAudioDaemon
         public string FallbackCaptureMatch = "";
         public int PollIntervalMs = 2500;
         public int MissesBeforeOff = 2;
+        public int LowBatteryPercent = 15;
+
+        public DaemonConfig Clone()
+        {
+            return new DaemonConfig
+            {
+                HeadsetPlaybackMatch = this.HeadsetPlaybackMatch,
+                HeadsetCaptureMatch = this.HeadsetCaptureMatch,
+                FallbackPlaybackMatch = this.FallbackPlaybackMatch,
+                FallbackPlaybackExclude = this.FallbackPlaybackExclude,
+                FallbackCaptureMatch = this.FallbackCaptureMatch,
+                PollIntervalMs = this.PollIntervalMs,
+                MissesBeforeOff = this.MissesBeforeOff,
+                LowBatteryPercent = this.LowBatteryPercent
+            };
+        }
+
+        public static DaemonConfig LoadOrAutoCreate(string path, out bool createdNew)
+        {
+            if (File.Exists(path))
+            {
+                createdNew = false;
+                return Load(path);
+            }
+
+            var cfg = new DaemonConfig();
+            try
+            {
+                List<AudioEndpointInfo> endpoints = AudioSwitcher.ListActiveEndpointInfos(0);
+                AudioEndpointInfo chosen = null;
+
+                foreach (AudioEndpointInfo ep in endpoints)
+                {
+                    if (ep.IsDefault && !IsExcludedFallback(ep.Name, cfg.HeadsetPlaybackMatch))
+                    {
+                        chosen = ep;
+                        break;
+                    }
+                }
+
+                if (chosen == null)
+                {
+                    foreach (AudioEndpointInfo ep in endpoints)
+                    {
+                        if (!IsExcludedFallback(ep.Name, cfg.HeadsetPlaybackMatch))
+                        {
+                            chosen = ep;
+                            break;
+                        }
+                    }
+                }
+
+                if (chosen != null && !string.IsNullOrWhiteSpace(chosen.Name))
+                {
+                    cfg.FallbackPlaybackMatch = chosen.Name;
+                    cfg.FallbackPlaybackExclude = "";
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.Log("Auto-detect fallback warning: " + ex.Message);
+            }
+
+            try
+            {
+                cfg.Save(path);
+                createdNew = true;
+            }
+            catch (Exception ex)
+            {
+                Program.Log("Config save warning: " + ex.Message);
+                createdNew = false;
+            }
+
+            return cfg;
+        }
+
+        private static bool IsExcludedFallback(string name, string headsetMatch)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return true;
+            if (!string.IsNullOrWhiteSpace(headsetMatch) &&
+                name.IndexOf(headsetMatch, StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (name.IndexOf("Digital Output", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (name.IndexOf("S/PDIF", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            return false;
+        }
 
         public static DaemonConfig Load(string path)
         {
@@ -480,6 +942,16 @@ namespace KrakenAudioDaemon
                         if (int.TryParse(val, out parsed))
                             cfg.MissesBeforeOff = parsed < 1 ? 1 : parsed;
                     }
+                    else if (string.Equals(key, "LowBatteryPercent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int parsed;
+                        if (int.TryParse(val, out parsed))
+                        {
+                            if (parsed < 0) parsed = 0;
+                            if (parsed > 99) parsed = 99;
+                            cfg.LowBatteryPercent = parsed;
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -490,21 +962,22 @@ namespace KrakenAudioDaemon
             return cfg;
         }
 
-        public static void WriteDefaultTemplate(string path)
+        public void Save(string path)
         {
             string content =
                 "# Configuration for KrakenAudioDaemon" + Environment.NewLine +
                 "# Substrings are matched case-insensitively against Windows audio endpoint names." + Environment.NewLine +
-                "# Run \".\\KrakenAudioDaemon.exe --list-devices\" to inspect your exact device names." + Environment.NewLine +
+                "# You can also change fallback devices directly from the system tray menu." + Environment.NewLine +
                 Environment.NewLine +
-                "HeadsetPlaybackMatch=Razer Kraken V3 Pro" + Environment.NewLine +
-                "HeadsetCaptureMatch=Razer Kraken V3 Pro" + Environment.NewLine +
-                "FallbackPlaybackMatch=Speakers" + Environment.NewLine +
-                "FallbackPlaybackExclude=Digital Output" + Environment.NewLine +
-                "FallbackCaptureMatch=" + Environment.NewLine +
+                "HeadsetPlaybackMatch=" + (HeadsetPlaybackMatch ?? "") + Environment.NewLine +
+                "HeadsetCaptureMatch=" + (HeadsetCaptureMatch ?? "") + Environment.NewLine +
+                "FallbackPlaybackMatch=" + (FallbackPlaybackMatch ?? "") + Environment.NewLine +
+                "FallbackPlaybackExclude=" + (FallbackPlaybackExclude ?? "") + Environment.NewLine +
+                "FallbackCaptureMatch=" + (FallbackCaptureMatch ?? "") + Environment.NewLine +
                 Environment.NewLine +
-                "PollIntervalMs=2500" + Environment.NewLine +
-                "MissesBeforeOff=2" + Environment.NewLine;
+                "PollIntervalMs=" + PollIntervalMs + Environment.NewLine +
+                "MissesBeforeOff=" + MissesBeforeOff + Environment.NewLine +
+                "LowBatteryPercent=" + LowBatteryPercent + Environment.NewLine;
             File.WriteAllText(path, content);
         }
     }
@@ -679,6 +1152,12 @@ namespace KrakenAudioDaemon
         }
     }
 
+    internal class AudioEndpointInfo
+    {
+        public string Name;
+        public bool IsDefault;
+    }
+
     internal static class AudioSwitcher
     {
         private const int DEVICE_STATE_ACTIVE = 1;
@@ -795,6 +1274,14 @@ namespace KrakenAudioDaemon
         public static List<string> ListActiveEndpoints(int dataFlow)
         {
             var results = new List<string>();
+            foreach (AudioEndpointInfo ep in ListActiveEndpointInfos(dataFlow))
+                results.Add(ep.IsDefault ? ep.Name + " [DEFAULT]" : ep.Name);
+            return results;
+        }
+
+        public static List<AudioEndpointInfo> ListActiveEndpointInfos(int dataFlow)
+        {
+            var results = new List<AudioEndpointInfo>();
             IMMDeviceEnumerator enumerator = null;
             IMMDevice defaultDev = null;
             IMMDeviceCollection col = null;
@@ -826,7 +1313,7 @@ namespace KrakenAudioDaemon
                         string name = GetFriendlyName(dev);
                         bool isDefault = !string.IsNullOrEmpty(defaultId) &&
                                          string.Equals(id, defaultId, StringComparison.OrdinalIgnoreCase);
-                        results.Add(isDefault ? name + " [DEFAULT]" : name);
+                        results.Add(new AudioEndpointInfo { Name = name, IsDefault = isDefault });
                     }
                     finally
                     {

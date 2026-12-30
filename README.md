@@ -1,37 +1,52 @@
 # Kraken Audio Daemon
 
-A tiny, zero-dependency Windows system tray daemon that monitors the **Razer Kraken V3 Pro** wireless USB dongle directly over USB CDC serial and automatically switches your default Windows playback and recording devices when the headset powers on or off.
+[![Latest Release](https://img.shields.io/github/v/release/kellogx/kraken-audio-daemon?style=flat-square&color=44d62c)](https://github.com/kellogx/kraken-audio-daemon/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4?style=flat-square)](#requirements)
+[![Sponsor](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=flat-square&logo=github)](https://github.com/sponsors/kellogx)
+
+A lightweight (~42 KB), zero-dependency Windows system tray tool I built so the **Razer Kraken V3 Pro** wireless dongle automatically switches your default Windows playback and recording devices and shows live battery status — completely without Razer Synapse.
 
 ## Why This Exists
 
 The Razer Kraken V3 Pro wireless USB dongle stays permanently registered as an active audio endpoint in Windows even when the headset itself is powered off. As a result:
 
-- Windows never automatically falls back to your speakers when you turn the headset off.
+- Windows never automatically switches back to your speakers when you turn the headset off.
 - If you shut down or sleep your PC while using the headset and boot back up with the headset off, Windows stays stuck routing audio to the silent dongle.
-- Razer Synapse doesn't provide clean, reliable automatic audio endpoint switching without keeping a heavy background suite running.
+- Keeping Razer Synapse running just to monitor battery percentage or manage audio output adds unnecessary bloat.
 
-`KrakenAudioDaemon` solves this by querying the dongle's real wireless power state directly and switching Windows' default Console, Multimedia, and Communications endpoints via CoreAudio (`IPolicyConfig`).
+`KrakenAudioDaemon` talks directly to the dongle over USB CDC serial to check the headset's real power and battery state, and switches Windows' Console, Multimedia, and Communications endpoints via CoreAudio (`IPolicyConfig`).
+
+## Quick Start (1-Click — Recommended)
+
+1. Download **`KrakenAudioDaemon.exe`** from the [**Latest Release**](https://github.com/kellogx/kraken-audio-daemon/releases/latest).
+2. Double-click to run — on first launch it automatically detects your current speakers on any Windows language (English, German, Turkish, French, etc.).
+3. Right-click the headset icon in the system tray to pick your **Fallback Speakers** / **Fallback Microphone** and toggle **Start with Windows**.
+
+No installer, no PowerShell, no admin rights, and no Razer Synapse required.
+
+### About Windows SmartScreen
+
+Because this is a free, community open-source tool without a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on the first launch. To verify the binary yourself:
+
+- Every release `.exe` and `.zip` is compiled transparently on GitHub's `windows-latest` runners by [`.github/workflows/release.yml`](.github/workflows/release.yml) from the single C# source file (`KrakenAudioDaemon.cs`), with checksums published in `SHA256SUMS.txt`.
+- Or compile it locally in 2 seconds with stock Windows `.NET Framework 4.x` (`.\build.ps1`).
 
 ## Features
 
-- **Direct USB CDC serial polling** — works completely independently of Razer Synapse.
-- **Automatic playback & microphone switching** — switches to the Kraken when powered on and back to your configured fallback devices when powered off.
-- **Startup & sleep-resume recovery** — if Windows boots or wakes from sleep with audio still stuck on the Kraken while the headset is off, the daemon automatically switches back to your fallback devices (leaving other manually chosen devices untouched).
-- **System tray indicator** — green dot with battery percentage and charging status when online; grey dot when off or dongle is unplugged.
-- **Tray menu controls** — manual switch to Kraken/Speakers, Pause Auto-Switch, Edit Config, Reload Config, Open Log, and Exit.
-- **Single-file C# binary** — compiles with stock Windows `.NET Framework 4.x` (`csc.exe`), producing a ~20 KB executable with no Visual Studio, SDK, or NuGet packages required.
+- **Zero-config first run** — automatically detects your non-headset default playback device on any Windows locale.
+- **System tray device picker** — pick **Fallback Speakers** and **Fallback Microphone** right from the tray menu (saved immediately, takes effect on the spot if the headset is off).
+- **Color-coded battery indicator & low-battery alert** — green (>30%), amber (16–30%), red (≤15%), grey (off / no dongle), plus a one-time Windows notification when battery drops below your threshold (default `15%`).
+- **Start with Windows toggle** — enables or disables auto-start via your user Registry Run key (`HKCU\...\Run`) with no administrator privileges needed.
+- **Startup & sleep-resume recovery** — if Windows boots or wakes from sleep with audio still stuck on the Kraken while the headset is off, it automatically switches back to your fallback devices (leaving any other manually chosen device untouched).
+- **Portable & safe** — keeps `config.ini` and `daemon.log` beside the `.exe` when writable, or automatically falls back to `%LOCALAPPDATA%\KrakenAudioDaemon` if placed in a read-only folder.
+- **Single-file C# binary** — compiles with built-in Windows `.NET Framework 4.x` (`csc.exe`), producing a tiny ~42 KB executable with zero NuGet packages or external runtimes.
 
 ## How It Works
 
-1. **Dongle Discovery:** Scans `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` and matches active COM ports against the Razer Kraken V3 Pro USB serial interface (`HKLM\SYSTEM\CurrentControlSet\Enum\USB\VID_1532&PID_052C&MI_04`).
-2. **Serial Polling (9600 baud, 8N1):** Sends a 28-byte status query packet:
-   - Header: `01 F3 FF 18 02 20 24` followed by zero-padded bytes (`0x00` checksum).
-3. **Response Parsing:** Reads the 14-byte response frame starting with `04 0E ... F3 FF ... 20 24`:
-   - Byte `i + 6 == 0x00` indicates the headset is online.
-   - Byte `i + 10 & 0x04` indicates charging state.
-   - Byte `i + 12` reports RF signal strength.
-   - Byte `i + 13` reports battery percentage.
-4. **Audio Endpoint Switching:** Uses Windows CoreAudio (`IMMDeviceEnumerator` + `IPolicyConfig`) to set default Playback and Recording devices across all three roles (`eConsole`, `eMultimedia`, `eCommunications`). When switching to fallback devices, the configured headset substring is always excluded so generic terms like `Speakers` won't accidentally match the headset itself.
+1. **Dongle Discovery:** Scans `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` and matches active COM ports against the Razer Kraken V3 Pro USB serial interface (`USB\VID_1532&PID_052C&MI_04`).
+2. **Serial Polling (9600 baud, 8N1):** Sends a 28-byte status query packet (`01 F3 FF 18 02 20 24` + zero-padded bytes) and parses the 14-byte response frame for online state, charging bit, signal strength, and battery percentage.
+3. **Audio Endpoint Switching:** Uses Windows CoreAudio (`IMMDeviceEnumerator` + `IPolicyConfig`) to set default Playback and Recording devices across all three roles (`eConsole`, `eMultimedia`, `eCommunications`). When switching to fallback devices, your headset substring is always excluded automatically.
 
 ## Requirements
 
@@ -39,51 +54,50 @@ The Razer Kraken V3 Pro wireless USB dongle stays permanently registered as an a
 - Razer Kraken V3 Pro wireless USB dongle
 - Built-in `.NET Framework 4.x` (preinstalled on Windows 10/11)
 
-## Quick Start
+## Build from Source / Advanced
 
 ```powershell
 git clone https://github.com/kellogx/kraken-audio-daemon.git
 cd kraken-audio-daemon
 
-# Build KrakenAudioDaemon.exe using built-in csc.exe
+# Build KrakenAudioDaemon.exe using built-in csc.exe (zero external dependencies)
 .\build.ps1
 
-# List active Windows audio endpoints and see the current [DEFAULT] devices
+# Optional: inspect active Windows audio endpoints and current [DEFAULT] devices
 .\KrakenAudioDaemon.exe --list-devices
 
-# Copy template and configure your fallback device names
-Copy-Item config.example.ini config.ini
-notepad config.ini
-
-# Register the logon Scheduled Task and start the daemon
+# Optional: register a logon Scheduled Task instead of using the tray toggle
 .\install.ps1
 ```
 
-If you run `.\install.ps1` directly, it will also build the executable if missing, seed `config.ini` from `config.example.ini`, and print your available audio devices automatically.
+### Configuration (`config.ini`)
 
-## Configuration
-
-All settings live in `config.ini` next to `KrakenAudioDaemon.exe` (ignored by Git). Matching is case-insensitive substring matching against Windows audio endpoint friendly names.
+Most users never need to touch `config.ini` — the tray menu manages fallback devices for you. If you want fine-grained control, right-click the tray icon → **Advanced** → **Edit Config**:
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `HeadsetPlaybackMatch` | `Razer Kraken V3 Pro` | Substring matching your headset playback endpoint. |
 | `HeadsetCaptureMatch` | `Razer Kraken V3 Pro` | Substring matching your headset microphone endpoint. |
-| `FallbackPlaybackMatch` | `Speakers` | Substring matching the playback device to switch to when the headset is off. |
-| `FallbackPlaybackExclude` | `Digital Output` | Optional substring to exclude from fallback playback matching (headset substring is always excluded automatically). |
+| `FallbackPlaybackMatch` | *(auto-detected)* | Substring matching the playback device to switch to when the headset is off. |
+| `FallbackPlaybackExclude` | *(empty on auto-detect)* | Optional substring to exclude from fallback playback matching (headset substring is always excluded). |
 | `FallbackCaptureMatch` | *(empty)* | Optional substring matching the fallback microphone. Leave empty to leave the recording device unchanged on disconnect. |
 | `PollIntervalMs` | `2500` | Polling interval in milliseconds (minimum `500`). |
 | `MissesBeforeOff` | `2` | Consecutive failed/offline polls required before switching off or confirming startup-off state (minimum `1`). |
+| `LowBatteryPercent` | `15` | Low-battery notification threshold (`1–99`, or `0` to disable). |
 
-After editing `config.ini`, right-click the tray icon and click **Reload Config** — no restart needed.
+After editing manually, click **Advanced** → **Reload Config** — no restart needed.
 
 ## Troubleshooting
 
-- **Check the log:** Right-click the tray icon and select **Open Log** (writes to `daemon.log`, auto-rotates past 200 KB).
-- **Tray shows `No Dongle`:** Confirm the Kraken V3 Pro wireless dongle is plugged in and enumerated as a COM port under `USB\VID_1532&PID_052C&MI_04` in Device Manager.
-- **Fallback device logs `NOT FOUND`:** Run `.\KrakenAudioDaemon.exe --list-devices` and copy an exact unique substring into `config.ini`.
-- **Wrong speaker matched (e.g., Digital Output / headset):** Make `FallbackPlaybackMatch` more specific or set `FallbackPlaybackExclude`.
-- **Uninstall:** Run `.\uninstall.ps1` to stop the process and remove the `KrakenAudioDaemon` Scheduled Task (your `config.ini` and source files remain intact).
+- **Check the log:** Right-click the tray icon → **Advanced** → **Open Log** (`daemon.log`, auto-rotates past 200 KB).
+- **Tray shows `No Dongle`:** Confirm the Kraken V3 Pro wireless dongle is plugged in and listed as a COM port under `USB\VID_1532&PID_052C&MI_04` in Device Manager.
+- **Fallback device logs `NOT FOUND`:** Open the tray menu and re-select your speakers/microphone under **Fallback Speakers** / **Fallback Microphone**, or run `.\KrakenAudioDaemon.exe --list-devices`.
+- **Disable auto-start / uninstall:** Uncheck **Start with Windows** in the tray menu and delete the `.exe` (or run `.\uninstall.ps1` if you installed via Scheduled Task).
+- **Found a bug?** Open an issue using the [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.yml).
+
+## Support
+
+If this saved you from Razer Synapse bloat or manual sound switching every day, feel free to support development via [GitHub Sponsors](https://github.com/sponsors/kellogx) or leave a star on the repo — it helps a lot!
 
 ## License
 
