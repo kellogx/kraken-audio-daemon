@@ -3,7 +3,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/kellogx/kraken-audio-daemon?style=flat-square&color=44d62c)](https://github.com/kellogx/kraken-audio-daemon/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4?style=flat-square)](#requirements)
-[![Sponsor](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=flat-square&logo=github)](https://github.com/sponsors/kellogx)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/kellogx)
 
 A lightweight (~42 KB), zero-dependency Windows system tray tool I built so the **Razer Kraken V3 Pro** wireless dongle automatically switches your default Windows playback and recording devices and shows live battery status — completely without Razer Synapse.
 
@@ -97,7 +97,7 @@ After editing manually, click **Advanced** → **Reload Config** — no restart 
 
 ## Support
 
-If this saved you from Razer Synapse bloat or manual sound switching every day, feel free to support development via [GitHub Sponsors](https://github.com/sponsors/kellogx) or leave a star on the repo — it helps a lot!
+If this saved you from Razer Synapse bloat or manual sound switching every day, feel free to buy me a coffee on [Ko-fi](https://ko-fi.com/kellogx) or leave a star on the repo — it helps a lot!
 
 ## License
 
