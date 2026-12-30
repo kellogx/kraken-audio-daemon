@@ -63,26 +63,27 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          $notes = @"
-          ## Kraken Audio Daemon $tag
+          $notesTemplate = @'
+          ## Kraken Audio Daemon __TAG__
 
           A lightweight, zero-dependency Windows tray tool for the **Razer Kraken V3 Pro** wireless dongle that automatically switches your playback and recording audio devices and shows battery status without Razer Synapse.
 
           ### Highlights
-          - **Zero-config first run** — auto-detects your current speakers on any Windows language.
-          - **Tray device picker** — choose fallback speakers and microphone right from the tray menu.
-          - **Battery monitoring** — color-coded headset icon (green / amber / red) plus optional low-battery notification.
-          - **Start with Windows** — one-click toggle using your user Run key (no admin required).
-          - **Built transparently from source** — compiled directly from the single C# file via GitHub Actions with stock Windows `.NET Framework 4.x`.
+          - **Zero-config first run** - auto-detects your current speakers on any Windows language.
+          - **Tray device picker** - choose fallback speakers and microphone right from the tray menu.
+          - **Battery monitoring** - color-coded headset icon (green / amber / red) plus optional low-battery notification.
+          - **Start with Windows** - one-click toggle using your user Run key (no admin required).
+          - **Built transparently from source** - compiled directly from the single C# file via GitHub Actions with stock Windows `.NET Framework 4.x`.
 
           ### Downloads
-          - `KrakenAudioDaemon.exe` — standalone portable executable (~42 KB).
-          - `KrakenAudioDaemon-$tag-win64.zip` — executable plus `README.md` and `LICENSE`.
-          - `SHA256SUMS.txt` — SHA-256 checksums for verification.
-          "@
+          - `KrakenAudioDaemon.exe` - standalone portable executable (~42 KB).
+          - `KrakenAudioDaemon-__TAG__-win64.zip` - executable plus `README.md` and `LICENSE`.
+          - `SHA256SUMS.txt` - SHA-256 checksums for verification.
+          '@
+          $notes = $notesTemplate.Replace('__TAG__', $tag)
 
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
 
           $assets = Get-ChildItem -Path 'dist' -File | Select-Object -ExpandProperty FullName
           gh release create $tag $assets --title "Kraken Audio Daemon $tag" --notes-file $notesFile --verify-tag
