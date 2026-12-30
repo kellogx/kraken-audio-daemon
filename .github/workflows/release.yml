@@ -25,18 +25,40 @@ jobs:
               throw 'KrakenAudioDaemon.exe was not produced.'
           }
 
-      - name: Package release archive and checksums
+      - name: Build installer, portable package, and checksums
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'dev' }
-          $zipName = "KrakenAudioDaemon-$tag-win64.zip"
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'v1.1.0-dev' }
+          $ver = $tag.TrimStart('v')
+          $setupBase = "KrakenAudioDaemon-$tag-Setup"
+          $zipName = "KrakenAudioDaemon-$tag-portable-win64.zip"
           $distDir = Join-Path $PWD 'dist'
           New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-          Copy-Item '.\KrakenAudioDaemon.exe' -Destination $distDir
+          # Locate or install Inno Setup 6
+          $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) {
+              Write-Host 'Installing Inno Setup via Chocolatey...'
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "Chocolatey innosetup install failed with $LASTEXITCODE" }
+              $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe could not be found.' }
+
+          Write-Host "Building installer with $iscc ..."
+          & $iscc "/DAppVersion=$ver" "/O$distDir" "/F$setupBase" '.\installer\KrakenAudioDaemon.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $distDir "$setupBase.exe"))) {
+              throw "Expected installer $setupBase.exe was not produced."
+          }
+
+          # Portable deliverables
+          Copy-Item '.\KrakenAudioDaemon.exe' -Destination (Join-Path $distDir 'KrakenAudioDaemon.exe')
           Compress-Archive -Path '.\KrakenAudioDaemon.exe', '.\README.md', '.\LICENSE' -DestinationPath (Join-Path $distDir $zipName) -Force
 
+          # SHA-256 checksums
           $hashLines = Get-ChildItem -Path $distDir -File | Sort-Object Name | ForEach-Object {
               $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
               "$h  $($_.Name)"
@@ -69,15 +91,17 @@ jobs:
           A lightweight, zero-dependency Windows tray tool for the **Razer Kraken V3 Pro** wireless dongle that automatically switches your playback and recording audio devices and shows battery status without Razer Synapse.
 
           ### Highlights
+          - **Per-user Windows Installer (Recommended)** - installs to `%LOCALAPPDATA%\Programs\KrakenAudioDaemon` with no admin rights, optional auto-start at login, and clean uninstall in Windows Settings.
           - **Zero-config first run** - auto-detects your current speakers on any Windows language.
           - **Tray device picker** - choose fallback speakers and microphone right from the tray menu.
           - **Battery monitoring** - color-coded headset icon (green / amber / red) plus optional low-battery notification.
-          - **Start with Windows** - one-click toggle using your user Run key (no admin required).
+          - **Start with Windows** - managed cleanly via your user Run key (no admin required).
           - **Built transparently from source** - compiled directly from the single C# file via GitHub Actions with stock Windows `.NET Framework 4.x`.
 
           ### Downloads
+          - `KrakenAudioDaemon-__TAG__-Setup.exe` - Windows installer (Recommended, per-user, no admin required).
           - `KrakenAudioDaemon.exe` - standalone portable executable (~42 KB).
-          - `KrakenAudioDaemon-__TAG__-win64.zip` - executable plus `README.md` and `LICENSE`.
+          - `KrakenAudioDaemon-__TAG__-portable-win64.zip` - portable executable plus `README.md` and `LICENSE`.
           - `SHA256SUMS.txt` - SHA-256 checksums for verification.
           '@
           $notes = $notesTemplate.Replace('__TAG__', $tag)

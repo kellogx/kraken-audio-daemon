@@ -12,14 +12,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Kraken Audio Daemon")]
 [assembly: AssemblyProduct("Kraken Audio Daemon")]
 [assembly: AssemblyDescription("Lightweight Windows tray tool for Razer Kraken V3 Pro automatic audio switching and battery status")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace KrakenAudioDaemon
 {
     static class Program
     {
-        internal const string AppVersion = "1.0.1";
+        internal const string AppVersion = "1.1.0";
         internal const string RepoUrl = "https://github.com/kellogx/kraken-audio-daemon";
         internal const string SponsorUrl = "https://ko-fi.com/kellogx";
 

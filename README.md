@@ -17,19 +17,26 @@ The Razer Kraken V3 Pro wireless USB dongle stays permanently registered as an a
 
 `KrakenAudioDaemon` talks directly to the dongle over USB CDC serial to check the headset's real power and battery state, and switches Windows' Console, Multimedia, and Communications endpoints via CoreAudio (`IPolicyConfig`).
 
-## Quick Start (1-Click — Recommended)
+## Quick Start
 
-1. Download **`KrakenAudioDaemon.exe`** from the [**Latest Release**](https://github.com/kellogx/kraken-audio-daemon/releases/latest).
-2. Double-click to run — on first launch it automatically detects your current speakers on any Windows language (English, German, Turkish, French, etc.).
-3. Right-click the headset icon in the system tray to pick your **Fallback Speakers** / **Fallback Microphone** and toggle **Start with Windows**.
+### Option 1 — Windows Installer (Recommended)
 
-No installer, no PowerShell, no admin rights, and no Razer Synapse required.
+1. Download **`KrakenAudioDaemon-v...-Setup.exe`** from the [**Latest Release**](https://github.com/kellogx/kraken-audio-daemon/releases/latest).
+2. Run the installer — it installs per-user to `%LOCALAPPDATA%\Programs\KrakenAudioDaemon` with no admin rights required, enables **Start with Windows**, and registers clean uninstall in Windows Settings.
+3. Right-click the headset icon in the system tray to pick your **Fallback Speakers** / **Fallback Microphone** if needed (on first launch it automatically detects your current speakers on any Windows language).
+
+### Option 2 — Portable (No Install)
+
+1. Download **`KrakenAudioDaemon.exe`** (or the portable `.zip`) from the [**Latest Release**](https://github.com/kellogx/kraken-audio-daemon/releases/latest) and place it in a permanent folder (avoid running permanently from `Downloads`).
+2. Double-click to run, then right-click the system tray icon to pick your fallback devices and check **Start with Windows**.
+
+No admin rights and no Razer Synapse required.
 
 ### About Windows SmartScreen
 
-Because this is a free, community open-source tool without a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on the first launch. To verify the binary yourself:
+Because this is a free, community open-source tool without a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on the first launch. To verify the files yourself:
 
-- Every release `.exe` and `.zip` is compiled transparently on GitHub's `windows-latest` runners by [`.github/workflows/release.yml`](.github/workflows/release.yml) from the single C# source file (`KrakenAudioDaemon.cs`), with checksums published in `SHA256SUMS.txt`.
+- Both the installer and standalone `.exe` are compiled transparently on GitHub's `windows-latest` runners by [`.github/workflows/release.yml`](.github/workflows/release.yml) from the single C# source file (`KrakenAudioDaemon.cs`), with checksums published in `SHA256SUMS.txt`.
 - Or compile it locally in 2 seconds with stock Windows `.NET Framework 4.x` (`.\build.ps1`).
 
 ## Features
@@ -92,7 +99,7 @@ After editing manually, click **Advanced** → **Reload Config** — no restart 
 - **Check the log:** Right-click the tray icon → **Advanced** → **Open Log** (`daemon.log`, auto-rotates past 200 KB).
 - **Tray shows `No Dongle`:** Confirm the Kraken V3 Pro wireless dongle is plugged in and listed as a COM port under `USB\VID_1532&PID_052C&MI_04` in Device Manager.
 - **Fallback device logs `NOT FOUND`:** Open the tray menu and re-select your speakers/microphone under **Fallback Speakers** / **Fallback Microphone**, or run `.\KrakenAudioDaemon.exe --list-devices`.
-- **Disable auto-start / uninstall:** Uncheck **Start with Windows** in the tray menu and delete the `.exe` (or run `.\uninstall.ps1` if you installed via Scheduled Task).
+- **Disable auto-start / uninstall:** If you used the installer, uninstall **Kraken Audio Daemon** from Windows **Settings → Installed Apps** (it stops the daemon and removes the startup entry automatically). For the portable `.exe`, uncheck **Start with Windows** in the tray menu and delete the `.exe` (or run `.\uninstall.ps1` if you installed via Scheduled Task).
 - **Found a bug?** Open an issue using the [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.yml).
 
 ## Support
